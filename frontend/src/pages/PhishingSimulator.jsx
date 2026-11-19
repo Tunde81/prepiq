@@ -28,6 +28,12 @@ export default function PhishingSimulator() {
   const [templates, setTemplates] = useState([])
   const [selectedCampaign, setSelectedCampaign] = useState(null)
   const [selectedTemplate, setSelectedTemplate] = useState(null)
+  const [tplForm, setTplForm] = useState({
+    name: '', category: 'custom', difficulty: 'medium',
+    sender_name: '', sender_email: '', subject: '',
+    html_body: '', red_flags: '', description: ''
+  })
+  const [tplLoading, setTplLoading] = useState(false)
   const [form, setForm] = useState({ name: '', template_id: null, emails: '', names: '' })
   const [loading, setLoading] = useState(false)
 
@@ -88,6 +94,38 @@ export default function PhishingSimulator() {
     loadDashboard()
   }
 
+  const handleCreateTemplate = async () => {
+    if (!tplForm.name || !tplForm.sender_name || !tplForm.sender_email || !tplForm.subject || !tplForm.html_body) {
+      return toast.error('Please fill in all required fields')
+    }
+    setTplLoading(true)
+    try {
+      const payload = {
+        ...tplForm,
+        red_flags: tplForm.red_flags ? tplForm.red_flags.split('\n').map(s => s.trim()).filter(Boolean) : []
+      }
+      await api.post('/phishing/templates', payload)
+      toast.success('Custom template created!')
+      setTplForm({ name: '', category: 'custom', difficulty: 'medium', sender_name: '', sender_email: '', subject: '', html_body: '', red_flags: '', description: '' })
+      setView('templates')
+      loadDashboard()
+    } catch (e) {
+      toast.error(e.response?.data?.detail || 'Failed to create template')
+    }
+    setTplLoading(false)
+  }
+
+  const handleDeleteTemplate = async (templateId) => {
+    if (!window.confirm('Delete this custom template?')) return
+    try {
+      await api.delete(`/phishing/templates/${templateId}`)
+      toast.success('Template deleted')
+      loadDashboard()
+    } catch (e) {
+      toast.error(e.response?.data?.detail || 'Cannot delete built-in templates')
+    }
+  }
+
   const viewCampaign = async (id) => {
     const r = await api.get(`/phishing/campaigns/${id}`)
     setSelectedCampaign(r.data)
@@ -111,6 +149,11 @@ export default function PhishingSimulator() {
                 color: 'white', fontWeight: 600, fontSize: 13, textTransform: 'capitalize'
               }}>{v === 'create' ? '+ New Campaign' : v.charAt(0).toUpperCase() + v.slice(1)}</button>
             ))}
+            <button onClick={() => setView('custom-template')} style={{
+              padding: '8px 16px', borderRadius: 8, border: '1px solid rgba(0,212,255,0.3)', cursor: 'pointer',
+              background: view === 'custom-template' ? 'rgba(0,212,255,0.15)' : 'transparent',
+              color: '#00d4ff', fontWeight: 600, fontSize: 13
+            }}>+ Custom Template</button>
           </div>
         </div>
 
@@ -205,6 +248,81 @@ export default function PhishingSimulator() {
                 </div>
               )
             })}
+          </div>
+        )}
+
+        {/* Custom Template Form */}
+        {view === 'custom-template' && (
+          <div style={{ maxWidth: 700, margin: '0 auto' }}>
+            <div style={card}>
+              <h2 style={{ color: 'white', fontWeight: 700, fontSize: 18, marginBottom: 6 }}>Create Custom Template</h2>
+              <p style={{ color: 'rgba(255,255,255,0.4)', fontSize: 13, marginBottom: 24 }}>Build your own phishing simulation email template</p>
+
+              {[
+                { label: 'Template Name *', key: 'name', placeholder: 'e.g. Internal IT Alert' },
+                { label: 'Sender Name *', key: 'sender_name', placeholder: 'e.g. IT Support Team' },
+                { label: 'Sender Email *', key: 'sender_email', placeholder: 'e.g. it-support@company-helpdesk.co.uk' },
+                { label: 'Subject Line *', key: 'subject', placeholder: 'e.g. Urgent: Your account requires immediate action' },
+                { label: 'Description', key: 'description', placeholder: 'Brief description of this template' },
+              ].map(f => (
+                <div key={f.key} style={{ marginBottom: 16 }}>
+                  <label style={{ color: 'rgba(255,255,255,0.6)', fontSize: 13, fontWeight: 600, display: 'block', marginBottom: 6 }}>{f.label}</label>
+                  <input value={tplForm[f.key]} onChange={e => setTplForm(p => ({ ...p, [f.key]: e.target.value }))}
+                    placeholder={f.placeholder}
+                    style={{ width: '100%', padding: '10px 14px', borderRadius: 8, background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)', color: 'white', fontSize: 14, boxSizing: 'border-box', outline: 'none' }} />
+                </div>
+              ))}
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 16 }}>
+                <div>
+                  <label style={{ color: 'rgba(255,255,255,0.6)', fontSize: 13, fontWeight: 600, display: 'block', marginBottom: 6 }}>Category</label>
+                  <select value={tplForm.category} onChange={e => setTplForm(p => ({ ...p, category: e.target.value }))}
+                    style={{ width: '100%', padding: '10px 14px', borderRadius: 8, background: '#1a1f2e', border: '1px solid rgba(255,255,255,0.12)', color: 'white', fontSize: 14, outline: 'none' }}>
+                    {['custom','hmrc','nhs','microsoft','dvla','it_helpdesk','hr','ceo_fraud','delivery','linkedin','natwest'].map(c => (
+                      <option key={c} value={c}>{c.replace('_', ' ').replace(/\w/g, l => l.toUpperCase())}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label style={{ color: 'rgba(255,255,255,0.6)', fontSize: 13, fontWeight: 600, display: 'block', marginBottom: 6 }}>Difficulty</label>
+                  <select value={tplForm.difficulty} onChange={e => setTplForm(p => ({ ...p, difficulty: e.target.value }))}
+                    style={{ width: '100%', padding: '10px 14px', borderRadius: 8, background: '#1a1f2e', border: '1px solid rgba(255,255,255,0.12)', color: 'white', fontSize: 14, outline: 'none' }}>
+                    {['easy','medium','hard'].map(d => (
+                      <option key={d} value={d}>{d.charAt(0).toUpperCase() + d.slice(1)}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div style={{ marginBottom: 16 }}>
+                <label style={{ color: 'rgba(255,255,255,0.6)', fontSize: 13, fontWeight: 600, display: 'block', marginBottom: 6 }}>Email HTML Body *</label>
+                <p style={{ color: 'rgba(255,255,255,0.3)', fontSize: 11, marginBottom: 6 }}>Use {'{{CLICK_URL}}'} for the phishing link and {'{{REPORT_URL}}'} for the report link.</p>
+                <textarea value={tplForm.html_body} onChange={e => setTplForm(p => ({ ...p, html_body: e.target.value }))}
+                  placeholder={'<p>Dear user,</p><p><a href="{{CLICK_URL}}">Click here</a></p><p><a href="{{REPORT_URL}}">Report this email</a></p>'}
+                  rows={10}
+                  style={{ width: '100%', padding: '10px 14px', borderRadius: 8, background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)', color: 'white', fontSize: 13, fontFamily: 'monospace', boxSizing: 'border-box', outline: 'none', resize: 'vertical' }} />
+              </div>
+
+              <div style={{ marginBottom: 24 }}>
+                <label style={{ color: 'rgba(255,255,255,0.6)', fontSize: 13, fontWeight: 600, display: 'block', marginBottom: 6 }}>Red Flags (one per line)</label>
+                <p style={{ color: 'rgba(255,255,255,0.3)', fontSize: 11, marginBottom: 6 }}>These will be shown to users on the training page after they click.</p>
+                <textarea value={tplForm.red_flags} onChange={e => setTplForm(p => ({ ...p, red_flags: e.target.value }))}
+                  placeholder="Sender domain does not match official domain | Urgent language used to pressure action | Link goes to suspicious URL"
+                  rows={4}
+                  style={{ width: '100%', padding: '10px 14px', borderRadius: 8, background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)', color: 'white', fontSize: 13, boxSizing: 'border-box', outline: 'none', resize: 'vertical' }} />
+              </div>
+
+              <div style={{ display: 'flex', gap: 12 }}>
+                <button onClick={handleCreateTemplate} disabled={tplLoading}
+                  style={{ flex: 1, padding: '12px 0', borderRadius: 8, background: '#00d4ff', color: '#080c14', border: 'none', cursor: 'pointer', fontWeight: 700, fontSize: 15 }}>
+                  {tplLoading ? 'Creating...' : 'Create Template'}
+                </button>
+                <button onClick={() => setView('templates')}
+                  style={{ padding: '12px 24px', borderRadius: 8, background: 'rgba(255,255,255,0.06)', color: 'white', border: 'none', cursor: 'pointer', fontWeight: 600, fontSize: 14 }}>
+                  Cancel
+                </button>
+              </div>
+            </div>
           </div>
         )}
 

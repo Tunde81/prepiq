@@ -14,7 +14,6 @@ from app.core.database import get_db
 from app.core.security import get_current_user
 from app.models.user import User
 from app.services.email_service import send_email
-from app.services.notification_service import notify_phishing_campaign_complete
 from app.features.phishing_models import (
     PhishingTemplate, PhishingCampaign, PhishingTarget,
     CampaignStatus, TargetStatus
@@ -40,16 +39,27 @@ class CampaignUpdate(BaseModel):
 # ── Email builder ─────────────────────────────────────────────────────────────
 
 def build_tracking_url(token: str, domain: str) -> str:
-    return f"https://{domain}/phishing/click/{token}"
+    return f"https://{domain}/api/phishing/click/{token}"
 
 def build_report_url(token: str, domain: str) -> str:
-    return f"https://{domain}/phishing/report/{token}"
+    return f"https://{domain}/api/phishing/report/{token}"
 
 def inject_tracking(html: str, click_url: str, report_url: str) -> str:
     """Replace {{CLICK_URL}} and {{REPORT_URL}} placeholders in template."""
     html = html.replace("{{CLICK_URL}}", click_url)
     html = html.replace("{{REPORT_URL}}", report_url)
     return html
+
+async def send_phishing_email_plain(target_data: dict, template_data: dict, tracking_domain: str):
+    click_url = build_tracking_url(target_data['tracking_token'], tracking_domain)
+    report_url = build_report_url(target_data['tracking_token'], tracking_domain)
+    html = inject_tracking(template_data['html_body'], click_url, report_url)
+    subject = template_data['subject']
+    name = target_data.get('name') or ''
+    first_name = name.split()[0] if name.strip() else 'there'
+    html = html.replace("{{TARGET_NAME}}", first_name)
+    subject = subject.replace("{{TARGET_NAME}}", first_name)
+    await send_email(target_data['email'], subject, html)
 
 async def send_phishing_email(target: PhishingTarget, campaign: PhishingCampaign, template: PhishingTemplate):
     click_url = build_tracking_url(target.tracking_token, campaign.tracking_domain)
@@ -66,6 +76,50 @@ async def send_phishing_email(target: PhishingTarget, campaign: PhishingCampaign
 
 
 # ── Routes: Templates ─────────────────────────────────────────────────────────
+
+@router.post("/templates")
+def create_template(
+    req: dict,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    from app.features.phishing_models import TemplateCategory
+    try:
+        category = TemplateCategory(req.get("category", "custom"))
+    except ValueError:
+        category = TemplateCategory.CUSTOM
+    template = PhishingTemplate(
+        name        = req.get("name", "Custom Template"),
+        category    = category,
+        difficulty  = req.get("difficulty", "medium"),
+        sender_name = req.get("sender_name", ""),
+        sender_email= req.get("sender_email", ""),
+        subject     = req.get("subject", ""),
+        html_body   = req.get("html_body", ""),
+        red_flags   = req.get("red_flags", []),
+        description = req.get("description", ""),
+        is_active   = True,
+    )
+    db.add(template)
+    db.commit()
+    db.refresh(template)
+    return {"id": template.id, "name": template.name, "message": "Template created successfully"}
+
+@router.delete("/templates/{template_id}")
+def delete_template(
+    template_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    template = db.query(PhishingTemplate).filter_by(id=template_id).first()
+    if not template:
+        raise HTTPException(status_code=404, detail="Template not found")
+    # Only allow deletion of custom templates
+    if template.category.value != "custom":
+        raise HTTPException(status_code=403, detail="Cannot delete built-in templates")
+    db.delete(template)
+    db.commit()
+    return {"message": "Template deleted"}
 
 @router.get("/templates")
 def list_templates(
@@ -173,26 +227,17 @@ async def send_campaign(
     for target in targets:
         target.status = TargetStatus.SENT
         target.sent_at = datetime.now(timezone.utc)
-        background_tasks.add_task(send_phishing_email, target, campaign, template)
 
     campaign.total_sent = len(targets)
     db.commit()
 
-    # Notify campaign creator when all emails sent
-    creator = db.query(User).filter_by(id=campaign.created_by).first()
-    if creator:
-        background_tasks.add_task(
-            notify_phishing_campaign_complete,
-            admin_email=creator.email,
-            admin_name=creator.full_name or creator.email,
-            campaign_name=campaign.name,
-            total_sent=len(targets),
-            total_clicked=0,
-            total_reported=0,
-            click_rate=0.0,
-            report_rate=0.0,
-            campaign_id=campaign_id,
-        )
+    # Extract plain values AFTER commit to avoid DetachedInstanceError
+    task_list = [{"email": t.email, "name": t.name, "tracking_token": t.tracking_token} for t in targets]
+    tpl = {"html_body": template.html_body, "subject": template.subject}
+    td = campaign.tracking_domain
+    for task_data in task_list:
+        background_tasks.add_task(send_phishing_email_plain, task_data, tpl, td)
+
     return {"sent": len(targets), "campaign_id": campaign_id}
 
 
@@ -279,16 +324,8 @@ async def track_click(token: str, request: Request, db: Session = Depends(get_db
         db.commit()
 
     # Redirect to training page
-    return HTMLResponse(
-        f'''<!DOCTYPE html>
-<html>
-<head>
-<meta http-equiv="refresh" content="0;url=https://prepiq.fa3tech.io/phishing/training/{token}" />
-</head>
-<body>Redirecting...</body>
-</html>''',
-        status_code=200
-    )
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse(url=f"https://prepiq.fa3tech.io/phishing/training/{token}", status_code=302)
 
 
 @router.get("/report/{token}")
@@ -310,7 +347,51 @@ async def track_report(token: str, db: Session = Depends(get_db)):
 
         db.commit()
 
-    return {"message": "Thank you for reporting this email. Well done!", "reported": True}
+    from fastapi.responses import HTMLResponse
+    return HTMLResponse(content="""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Well Done! - PrepIQ</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{font-family:'Inter',system-ui,sans-serif;background:#0f1117;min-height:100vh;display:flex;align-items:center;justify-content:center;}
+  .overlay{position:fixed;inset:0;background:rgba(0,0,0,0.7);display:flex;align-items:center;justify-content:center;padding:20px;}
+  .modal{background:#1a1f2e;border:1px solid rgba(0,255,136,0.3);border-radius:20px;padding:48px 40px;max-width:520px;width:100%;text-align:center;box-shadow:0 0 60px rgba(0,255,136,0.15);}
+  .icon{font-size:64px;margin-bottom:20px;}
+  h1{color:#00ff88;font-size:26px;font-weight:800;margin-bottom:12px;}
+  p{color:rgba(255,255,255,0.65);font-size:15px;line-height:1.7;margin-bottom:8px;}
+  .badge{display:inline-block;background:rgba(0,255,136,0.1);border:1px solid rgba(0,255,136,0.3);color:#00ff88;padding:6px 16px;border-radius:20px;font-size:13px;font-weight:600;margin:16px 0 24px;}
+  .cta{display:block;background:#00d4ff;color:#080c14;font-weight:700;font-size:15px;padding:14px 32px;border-radius:10px;text-decoration:none;margin-top:8px;transition:opacity .2s;}
+  .cta:hover{opacity:.85}
+  .timer{color:rgba(255,255,255,0.35);font-size:13px;margin-top:16px;}
+  .timer span{color:#00d4ff;font-weight:700;}
+</style>
+</head>
+<body>
+<div class="overlay">
+  <div class="modal">
+    <div class="icon">🛡️</div>
+    <h1>Well done!</h1>
+    <p>This was a phishing simulation from your organisation via PrepIQ.</p>
+    <p>You did the right thing by reporting it. Early reporting protects your entire organisation.</p>
+    <div class="badge">✅ Suspicious Email Reported</div>
+    <a href="https://prepiq.fa3tech.io/register" class="cta">Learn more on PrepIQ →</a>
+    <p class="timer">Redirecting to PrepIQ in <span id="countdown">10</span> seconds...</p>
+  </div>
+</div>
+<script>
+  let t = 10;
+  const el = document.getElementById('countdown');
+  const interval = setInterval(() => {
+    t--;
+    el.textContent = t;
+    if (t <= 0) { clearInterval(interval); window.location.href = 'https://prepiq.fa3tech.io/register'; }
+  }, 1000);
+</script>
+</body>
+</html>""", status_code=200)
 
 
 @router.get("/training/{token}")

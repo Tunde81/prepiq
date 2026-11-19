@@ -29,6 +29,7 @@ class TemplateCategory(str, enum.Enum):
     CEO_FRAUD = "ceo_fraud"
     DELIVERY = "delivery"
     LINKEDIN = "linkedin"
+    CUSTOM = "custom"
 
 
 class TargetStatus(str, enum.Enum):

@@ -76,6 +76,17 @@ app.include_router(simulator_router)
 app.include_router(phishing_router)
 app.include_router(notifications_router)
 
+@app.get("/health")
+def health():
+    from sqlalchemy import text as _text
+    try:
+        with engine.connect() as conn:
+            conn.execute(_text("SELECT 1"))
+        return {"status": "ok", "service": "prepiq", "db": "up"}
+    except Exception:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=503, detail={"status": "error", "db": "down"})
+
 @app.get("/api/health")
 async def health_check():
     return {"status": "healthy", "app": settings.APP_NAME, "version": "1.0.0"}

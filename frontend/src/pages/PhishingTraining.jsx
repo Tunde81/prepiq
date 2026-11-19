@@ -1,11 +1,40 @@
-import { useState, useEffect } from 'react'
+import React, { useState, useEffect } from 'react'
 import { useParams } from 'react-router-dom'
-import api from '../utils/api'
 
 const CATEGORY_LABELS = {
   hmrc: 'HMRC', nhs: 'NHS', natwest: 'NatWest', microsoft: 'Microsoft',
   dvla: 'DVLA', it_helpdesk: 'IT Helpdesk', hr: 'HR',
   ceo_fraud: 'CEO Fraud', delivery: 'Delivery', linkedin: 'LinkedIn'
+}
+
+
+function PrepIQCTA() {
+  const [seconds, setSeconds] = React.useState(10)
+  React.useEffect(() => {
+    const interval = setInterval(() => {
+      setSeconds(s => {
+        if (s <= 1) { clearInterval(interval); window.location.href = 'https://prepiq.fa3tech.io/register'; return 0; }
+        return s - 1
+      })
+    }, 1000)
+    return () => clearInterval(interval)
+  }, [])
+  return (
+    <div style={{ background: 'rgba(0,212,255,0.05)', border: '1px solid rgba(0,212,255,0.2)', borderRadius: 16, padding: 28, marginBottom: 20, textAlign: 'center' }}>
+      <p style={{ fontSize: 32, margin: '0 0 12px' }}>🎓</p>
+      <h2 style={{ color: '#00d4ff', fontWeight: 800, fontSize: 20, margin: '0 0 8px' }}>Improve your cyber awareness</h2>
+      <p style={{ color: 'rgba(255,255,255,0.6)', fontSize: 14, margin: '0 0 20px', lineHeight: 1.6 }}>
+        Join PrepIQ — the UK National Cyber Preparedness Learning Platform. Free modules, risk assessments, and simulations.
+      </p>
+      <a href="https://prepiq.fa3tech.io/register"
+        style={{ display: 'inline-block', background: '#00d4ff', color: '#080c14', fontWeight: 700, fontSize: 15, padding: '12px 32px', borderRadius: 10, textDecoration: 'none', marginBottom: 12 }}>
+        Join PrepIQ Free →
+      </a>
+      <p style={{ color: 'rgba(255,255,255,0.3)', fontSize: 13, margin: 0 }}>
+        Redirecting in <span style={{ color: '#00d4ff', fontWeight: 700 }}>{seconds}</span> seconds...
+      </p>
+    </div>
+  )
 }
 
 export default function PhishingTraining() {
@@ -14,8 +43,9 @@ export default function PhishingTraining() {
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    api.get(`/phishing/training/${token}`)
-      .then(r => setData(r.data))
+    fetch(`/api/phishing/training/${token}`)
+      .then(r => r.ok ? r.json() : null)
+      .then(d => setData(d))
       .catch(() => setData(null))
       .finally(() => setLoading(false))
   }, [token])
@@ -94,7 +124,10 @@ export default function PhishingTraining() {
           ))}
         </div>
 
-        {/* NCSC link */}
+        {/* PrepIQ CTA with countdown */}
+      <PrepIQCTA />
+
+      {/* NCSC link */}
         <div style={{ background: 'rgba(99,102,241,0.08)', border: '1px solid rgba(99,102,241,0.2)', borderRadius: 16, padding: 20, textAlign: 'center' }}>
           <p style={{ color: 'rgba(255,255,255,0.6)', fontSize: 13, margin: '0 0 12px' }}>
             Want to learn more about spotting phishing attacks?
