@@ -1,10 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Request
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, EmailStr
 from datetime import datetime, timezone, timedelta
 import secrets
-import random
 
 from app.core.database import get_db
 from app.core.security import (
@@ -15,6 +14,7 @@ from app.core.config import settings
 from app.models.user import User, UserRole
 from app.services.event_service import EventService
 from app.services.email_service import send_email
+from app.core.ratelimit import limiter, account_limit
 
 router = APIRouter()
 
@@ -67,7 +67,9 @@ def otp_email_html(name: str, otp: str) -> str:
 # ─── Routes ───────────────────────────────────────────────────────────────────
 
 @router.post("/register", response_model=dict, status_code=201)
+@limiter.limit("5/minute;20/hour")
 async def register(
+    request: Request,
     payload: RegisterRequest,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db)
@@ -85,7 +87,7 @@ async def register(
         raise HTTPException(status_code=400, detail="Email already registered")
 
     # Generate 6-digit OTP + expiry
-    otp = str(random.randint(100000, 999999))
+    otp = f"{secrets.randbelow(900000) + 100000}"
     otp_expiry = datetime.now(timezone.utc) + timedelta(minutes=10)
 
     user = User(
@@ -117,16 +119,20 @@ async def register(
 
 
 @router.post("/verify-otp", response_model=dict)
+@limiter.limit("10/minute;30/hour")
 async def verify_otp(
+    request: Request,
     payload: OTPVerifyRequest,
     db: Session = Depends(get_db)
 ):
+    # Per-account limit: a 6-digit code cannot be brute-forced by spreading guesses over many IPs.
+    account_limit("verify-otp", payload.email, limit=10, window_seconds=3600)
     user = db.query(User).filter(User.email == payload.email).first()
     if not user:
         raise HTTPException(status_code=404, detail="Account not found")
     if user.is_verified:
         return {"message": "Account already verified. Please log in."}
-    if user.verification_token != payload.otp:
+    if not user.verification_token or not secrets.compare_digest(user.verification_token, payload.otp or ""):
         raise HTTPException(status_code=400, detail="Invalid OTP. Please check your email and try again.")
 
     user.is_verified = True
@@ -137,18 +143,21 @@ async def verify_otp(
 
 
 @router.post("/resend-otp", response_model=dict)
+@limiter.limit("5/hour")
 async def resend_otp(
+    request: Request,
     email: EmailStr,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db)
 ):
+    account_limit("resend-otp", email, limit=5, window_seconds=86400)
     user = db.query(User).filter(User.email == email).first()
     if not user:
         raise HTTPException(status_code=404, detail="Account not found")
     if user.is_verified:
         raise HTTPException(status_code=400, detail="Account already verified")
 
-    otp = str(random.randint(100000, 999999))
+    otp = f"{secrets.randbelow(900000) + 100000}"
     user.verification_token = otp
     db.commit()
 
@@ -163,7 +172,9 @@ async def resend_otp(
 
 
 @router.post("/login", response_model=TokenResponse)
+@limiter.limit("10/minute;30/hour")
 async def login(
+    request: Request,
     background_tasks: BackgroundTasks,
     form_data: OAuth2PasswordRequestForm = Depends(),
     db: Session = Depends(get_db)

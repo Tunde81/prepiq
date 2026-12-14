@@ -13,6 +13,7 @@ class Settings(BaseSettings):
 
     DATABASE_URL: str = "postgresql://prepiq:changeme@db:5432/prepiq"
     REDIS_URL: str = "redis://:changeme@redis:6379/0"
+    RATELIMIT_STORAGE_URI: str = ""   # defaults to REDIS_URL (shared limits across workers)
     MONGO_URL: str = "mongodb://prepiq:changeme@mongo:27017/prepiq_events?authSource=admin"
 
     FRONTEND_URL: str = "http://localhost:3000"

@@ -9,6 +9,9 @@ from app.core.database import engine, Base
 from app.core.mongo import close_mongo, get_event_db
 from app.api import auth, users, learning, assessment, simulations, analytics, admin, coach, certificates, scorm, threats, badges, compliance, learning_paths, organisations, board_report, impact, threat_briefing
 from app.core.seeder import seed_initial_data
+from app.core.ratelimit import limiter
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
 
 
 @asynccontextmanager
@@ -36,6 +39,9 @@ app = FastAPI(
 )
 
 # CORS
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.BACKEND_CORS_ORIGINS,
