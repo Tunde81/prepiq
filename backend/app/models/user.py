@@ -42,6 +42,7 @@ class User(Base):
     is_active = Column(Boolean, default=True)
     is_verified = Column(Boolean, default=False)
     verification_token = Column(String(255), nullable=True)
+    verification_expires_at = Column(DateTime(timezone=True), nullable=True)  # migration 0001
     mfa_enabled = Column(Boolean, default=False)
     mfa_secret = Column(String(64), nullable=True)
     last_login = Column(DateTime(timezone=True))

@@ -38,6 +38,32 @@ class TokenResponse(BaseModel):
     token_type: str = "bearer"
     user: dict
 
+
+# ─── Verification codes ───────────────────────────────────────────────────────
+
+OTP_TTL_MINUTES = 15
+
+
+def _issue_otp() -> str:
+    return f"{secrets.randbelow(900000) + 100000}"
+
+
+def _otp_expiry() -> datetime:
+    return datetime.now(timezone.utc) + timedelta(minutes=OTP_TTL_MINUTES)
+
+
+def existing_account_email_html(full_name: str | None) -> str:
+    from html import escape
+    name = escape(full_name or "there")
+    return f"""
+    <div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;">
+      <p>Hi {name},</p>
+      <p>Someone just tried to create a PrepIQ account with this email address. You already have an account, so
+      nothing was changed.</p>
+      <p>If that was you, simply log in. If it wasn't, you can ignore this email; your account is unaffected.</p>
+    </div>
+    """
+
 class RefreshRequest(BaseModel):
     refresh_token: str
 
@@ -82,39 +108,43 @@ async def register(
     if len(payload.password) < 8:
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
 
-    # Duplicate email check
-    if db.query(User).filter(User.email == payload.email).first():
-        raise HTTPException(status_code=400, detail="Email already registered")
+    # Hash on every path so an existing address takes as long as a new one.
+    hashed = get_password_hash(payload.password)
+    existing = db.query(User).filter(User.email == payload.email).first()
 
-    # Generate 6-digit OTP + expiry
-    otp = f"{secrets.randbelow(900000) + 100000}"
-    otp_expiry = datetime.now(timezone.utc) + timedelta(minutes=10)
+    if existing is None:
+        otp = _issue_otp()
+        user = User(
+            email=payload.email,
+            hashed_password=hashed,
+            full_name=payload.full_name,
+            verification_token=otp,
+            verification_expires_at=_otp_expiry(),
+            is_verified=False,
+            is_active=True,
+            role=UserRole.USER,
+        )
+        db.add(user)
+        db.commit()
+        background_tasks.add_task(send_email, payload.email, "Your PrepIQ verification code",
+                                  otp_email_html(payload.full_name, otp))
+    elif not existing.is_verified:
+        # Same address signing up again before verifying: issue a fresh code (rate limited above and per account).
+        account_limit("resend-otp", payload.email, limit=5, window_seconds=86400)
+        otp = _issue_otp()
+        existing.verification_token, existing.verification_expires_at = otp, _otp_expiry()
+        db.commit()
+        background_tasks.add_task(send_email, payload.email, "Your PrepIQ verification code",
+                                  otp_email_html(existing.full_name, otp))
+    else:
+        # Already a verified account: tell the owner by email; the caller gets the same answer as a new sign-up.
+        background_tasks.add_task(send_email, payload.email, "Someone tried to register with your PrepIQ address",
+                                  existing_account_email_html(existing.full_name))
 
-    user = User(
-        email=payload.email,
-        hashed_password=get_password_hash(payload.password),
-        full_name=payload.full_name,
-        verification_token=otp,
-        is_verified=False,
-        is_active=True,
-        role=UserRole.USER,
-    )
-    db.add(user)
-    db.commit()
-    db.refresh(user)
-
-    # Send OTP email
-    background_tasks.add_task(
-        send_email,
-        payload.email,
-        "Your PrepIQ verification code",
-        otp_email_html(payload.full_name, otp)
-    )
-
+    # Identical response whether or not the address already has an account.
     return {
-        "message": "Registration successful. Please check your email for your 6-digit verification code.",
-        "user_id": user.id,
-        "email": user.email
+        "message": "Registration received. Please check your email for your 6-digit verification code.",
+        "email": payload.email,
     }
 
 
@@ -128,15 +158,19 @@ async def verify_otp(
     # Per-account limit: a 6-digit code cannot be brute-forced by spreading guesses over many IPs.
     account_limit("verify-otp", payload.email, limit=10, window_seconds=3600)
     user = db.query(User).filter(User.email == payload.email).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="Account not found")
-    if user.is_verified:
-        return {"message": "Account already verified. Please log in."}
-    if not user.verification_token or not secrets.compare_digest(user.verification_token, payload.otp or ""):
-        raise HTTPException(status_code=400, detail="Invalid OTP. Please check your email and try again.")
+    # One answer for unknown address, already verified, wrong code and expired code: nothing about the account leaks.
+    invalid = HTTPException(status_code=400, detail="Invalid or expired code. Check your email or request a new code.")
+    if not user or user.is_verified or not user.verification_token:
+        raise invalid
+    expires = user.verification_expires_at
+    if expires is None or expires.replace(tzinfo=expires.tzinfo or timezone.utc) < datetime.now(timezone.utc):
+        raise invalid
+    if not secrets.compare_digest(user.verification_token, payload.otp or ""):
+        raise invalid
 
     user.is_verified = True
     user.verification_token = None
+    user.verification_expires_at = None
     db.commit()
 
     return {"message": "Email verified successfully. You can now log in."}
@@ -152,23 +186,14 @@ async def resend_otp(
 ):
     account_limit("resend-otp", email, limit=5, window_seconds=86400)
     user = db.query(User).filter(User.email == email).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="Account not found")
-    if user.is_verified:
-        raise HTTPException(status_code=400, detail="Account already verified")
-
-    otp = f"{secrets.randbelow(900000) + 100000}"
-    user.verification_token = otp
-    db.commit()
-
-    background_tasks.add_task(
-        send_email,
-        email,
-        "Your new PrepIQ verification code",
-        otp_email_html(user.full_name, otp)
-    )
-
-    return {"message": "New OTP sent to your email."}
+    if user and not user.is_verified:
+        otp = _issue_otp()
+        user.verification_token, user.verification_expires_at = otp, _otp_expiry()
+        db.commit()
+        background_tasks.add_task(send_email, email, "Your new PrepIQ verification code",
+                                  otp_email_html(user.full_name, otp))
+    # Same answer for unknown, verified and pending addresses.
+    return {"message": "If that address has an account waiting for verification, a new code has been sent."}
 
 
 @router.post("/login", response_model=TokenResponse)
@@ -215,16 +240,8 @@ async def login(
     )
 
 
-@router.get("/verify-email")
-async def verify_email(token: str, db: Session = Depends(get_db)):
-    """Legacy token verification — kept for backwards compatibility."""
-    user = db.query(User).filter(User.verification_token == token).first()
-    if not user:
-        raise HTTPException(status_code=400, detail="Invalid or expired token")
-    user.is_verified = True
-    user.verification_token = None
-    db.commit()
-    return {"message": "Email verified successfully"}
+# (The legacy GET /verify-email?token=<code> route was removed: it verified whichever pending account held a bare
+#  6-digit code, with no email address and no rate limit. Verification is POST /verify-otp only.)
 
 
 @router.get("/me")
