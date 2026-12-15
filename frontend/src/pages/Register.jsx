@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Shield } from 'lucide-react'
 import toast from 'react-hot-toast'
@@ -10,6 +10,44 @@ export default function Register() {
   const [otp, setOtp] = useState('')
   const [loading, setLoading] = useState(false)
   const navigate = useNavigate()
+  // Sign-up bot protection: Cloudflare Turnstile. The site key comes from the API, so keys change without a rebuild.
+  const [regConfig, setRegConfig] = useState(null) // { open, turnstile_site_key }
+  const [turnstileToken, setTurnstileToken] = useState('')
+  const widgetEl = useRef(null)
+  const widgetId = useRef(null)
+
+  useEffect(() => {
+    api.get('/auth/registration-config').then(r => setRegConfig(r.data)).catch(() => setRegConfig({ open: false }))
+  }, [])
+
+  useEffect(() => {
+    const key = regConfig?.turnstile_site_key
+    if (!regConfig?.open || !key || step !== 'register') return
+    const render = () => {
+      if (!widgetEl.current || !window.turnstile || widgetId.current !== null) return
+      widgetId.current = window.turnstile.render(widgetEl.current, {
+        sitekey: key,
+        callback: (t) => setTurnstileToken(t),
+        'expired-callback': () => setTurnstileToken(''),
+        'error-callback': () => setTurnstileToken(''),
+      })
+    }
+    if (window.turnstile) { render(); return }
+    let s = document.querySelector('script[data-turnstile]')
+    if (!s) {
+      s = document.createElement('script')
+      s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
+      s.async = true; s.defer = true; s.dataset.turnstile = '1'
+      document.head.appendChild(s)
+    }
+    s.addEventListener('load', render)
+    return () => s.removeEventListener('load', render)
+  }, [regConfig, step])
+
+  const resetTurnstile = () => {
+    setTurnstileToken('')
+    if (window.turnstile && widgetId.current !== null) window.turnstile.reset(widgetId.current)
+  }
 
   const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.value }))
 
@@ -17,6 +55,7 @@ export default function Register() {
     e.preventDefault()
     if (form.password.length < 8) return toast.error('Password must be at least 8 characters')
     if (form.password !== form.confirmPassword) return toast.error('Passwords do not match')
+    if (regConfig?.turnstile_site_key && !turnstileToken) return toast.error('Please complete the security check')
     setLoading(true)
     try {
       await api.post('/auth/register', {
@@ -24,11 +63,13 @@ export default function Register() {
         password: form.password,
         confirm_password: form.confirmPassword,
         full_name: form.fullName,
+        turnstile_token: turnstileToken || undefined,
       })
-      toast.success('Account created! Check your email for the 6-digit OTP.')
+      toast.success('Check your email for the 6-digit verification code.')
       setStep('verify')
     } catch (err) {
       toast.error(err.response?.data?.detail || 'Registration failed')
+      resetTurnstile() // tokens are single-use
     } finally {
       setLoading(false)
     }
@@ -76,6 +117,9 @@ export default function Register() {
           {step === 'register' ? (
             <>
               <h2 className="text-lg font-semibold text-forge-text mb-6 font-mono">Register</h2>
+              {regConfig && !regConfig.open && (
+                <p className="text-sm text-forge-muted font-mono mb-4">Registration is temporarily unavailable. Please try again later.</p>
+              )}
               <form onSubmit={handleRegister} className="space-y-4">
                 {[
                   { key: 'fullName', label: 'Full Name', type: 'text', placeholder: 'Jane Smith' },
@@ -92,7 +136,8 @@ export default function Register() {
                 {form.confirmPassword && form.password !== form.confirmPassword && (
                   <p className="text-xs text-red-400 font-mono">Passwords do not match</p>
                 )}
-                <button type="submit" className="btn-primary w-full" disabled={loading}>
+                {regConfig?.turnstile_site_key && <div ref={widgetEl} className="flex justify-center" />}
+                <button type="submit" className="btn-primary w-full" disabled={loading || !regConfig?.open}>
                   {loading ? 'Creating account...' : 'Create Account →'}
                 </button>
               </form>

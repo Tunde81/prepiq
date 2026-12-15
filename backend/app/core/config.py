@@ -32,6 +32,15 @@ class Settings(BaseSettings):
     MAILGUN_DOMAIN: str = ""
     MAIL_FROM: str = "noreply@fa3tech.io"
 
+    # Sign-up bot protection (Cloudflare Turnstile). Both keys empty = sign-up CLOSED (fail closed).
+    TURNSTILE_SITE_KEY: str = ""
+    TURNSTILE_SECRET_KEY: str = ""
+    REGISTRATION_ALLOW_WITHOUT_CAPTCHA: bool = False   # local development only; never in production
+    # Verification-email caps (same defaults as CertPulse/DefenceIQ)
+    VERIFY_MAIL_PER_IP_HOUR: int = 3
+    VERIFY_MAIL_PER_IP_DAY: int = 10
+    VERIFY_MAIL_PER_ADDRESS_DAY: int = 5
+
     FIRST_SUPERADMIN_EMAIL: str = "admin@prepiq.io"
     FIRST_SUPERADMIN_PASSWORD: str = "Admin@PrepIQ1!"
 
