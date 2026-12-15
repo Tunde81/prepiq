@@ -1,5 +1,6 @@
 import httpx
 from app.core.config import settings
+from app.core.mail_text import html_to_text
 
 
 async def send_email(to: str, subject: str, html: str) -> bool:
@@ -16,6 +17,7 @@ async def send_email(to: str, subject: str, html: str) -> bool:
                     "to": [to],
                     "subject": subject,
                     "html": html,
+                    "text": html_to_text(html),   # plain-text alternative for every email
                 }
             )
             if r.status_code == 200 or r.status_code == 201:
